@@ -230,6 +230,15 @@ async function annotatePage() {
   for (const svg of roots) {
     const r = svg.getBoundingClientRect();
     if (r.width < 0.5 || r.height < 0.5) continue;
+    // SVGs that lay HTML out in a <foreignObject> (Odoo 20's avatars: the photo
+    // and the presence icon) cannot be serialized: Figma drops foreignObject. Walk
+    // them like HTML instead, so the picture and the icon font glyphs come through.
+    const fos = Array.from(svg.querySelectorAll('foreignObject')).filter((fo) => fo.firstElementChild);
+    if (fos.length) {
+      svg.setAttribute('data-o2f-fo', '1');
+      for (const fo of fos) for (let el = fo; el && el !== svg; el = el.parentElement) el.setAttribute('data-o2f-fo', '1');
+      continue;
+    }
     const key = 's' + k++;
     svg.setAttribute('data-o2f-svg', key);
     try {

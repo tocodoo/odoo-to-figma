@@ -138,18 +138,76 @@ function parseVariations(v) {
   return out;
 }
 
+function coverageIndex(cov, gid) {
+  if (!cov) return -1;
+  if (cov.version === 1) { const gl = cov.glyphs || []; return typeof gl.toArray === 'function' ? gl.toArray().indexOf(gid) : gl.indexOf(gid); }
+  for (const r of cov.rangeRecords || []) if (gid >= r.start && gid <= r.end) return r.startCoverageIndex + gid - r.start;
+  return -1;
+}
+
+/**
+ * GSUB FeatureVariations (OpenType 1.8): fontkit lays text out with the default
+ * feature tables only. Odoo 20's Material Symbols reach their filled artwork this
+ * way (`.oi-filled` = font-variation-settings 'FILL' 1 → an `rclt` lookup swapping
+ * each outlined glyph for its filled twin), so apply the alternate single
+ * substitutions of every matching record ourselves.
+ */
+function applyFeatureVariations(font, glyphs, coords) {
+  const gsub = font.GSUB;
+  const fv = gsub && gsub.featureVariations;
+  const axes = font.fvar && font.fvar.axis;
+  if (!fv || !axes || !fv.featureVariationRecords) return glyphs;
+  const norm = axes.map((ax) => {
+    const tag = String(ax.axisTag).trim();
+    const v = coords[tag] == null ? ax.defaultValue : coords[tag];
+    if (v > ax.defaultValue) return ax.maxValue === ax.defaultValue ? 0 : (v - ax.defaultValue) / (ax.maxValue - ax.defaultValue);
+    if (v < ax.defaultValue) return ax.minValue === ax.defaultValue ? 0 : (v - ax.defaultValue) / (ax.defaultValue - ax.minValue);
+    return 0;
+  });
+  const rec = fv.featureVariationRecords.find((r) => (r.conditionSet.conditionTable || []).every((c) => {
+    const v = norm[c.axisIndex] || 0;
+    return v >= c.filterRangeMinValue && v <= c.filterRangeMaxValue;
+  }));
+  if (!rec) return glyphs;
+  let out = glyphs;
+  for (const sub of rec.featureTableSubstitution.substitutions || []) {
+    for (const li of sub.alternateFeatureTable.lookupListIndexes || []) {
+      const lookup = gsub.lookupList.get(li);
+      if (!lookup || lookup.lookupType !== 1) continue; // single substitutions only
+      out = out.map((g) => {
+        for (const st of lookup.subTables) {
+          const i = coverageIndex(st.coverage, g.id);
+          if (i < 0) continue;
+          const subs = st.substitute;
+          const id = st.version === 1 ? (g.id + st.deltaGlyphID) & 0xffff : (subs && typeof subs.get === 'function' ? subs.get(i) : subs && subs[i]);
+          if (id == null) continue;
+          try { return font.getGlyph(id); } catch (e) { return g; }
+        }
+        return g;
+      });
+    }
+  }
+  return out;
+}
+
 /** SVG for one icon request {text, css, w, h}, or null. */
 function glyphSvg(font, req, color) {
   let f = font;
   const axes = font.variationAxes || {};
+  let coords = {};
   if (Object.keys(axes).length) {
     const s = parseVariations(req.css.fontVariationSettings);
     if (axes.wght && s.wght == null) s.wght = parseInt(req.css.fontWeight, 10) || 400;
     for (const [tag, ax] of Object.entries(axes)) if (s[tag] != null) s[tag] = Math.max(ax.min, Math.min(ax.max, s[tag]));
+    coords = s;
     try { f = font.getVariation(s); } catch (e) { f = font; }
   }
   const run = f.layout(req.text, parseFeatures(req.css.fontFeatureSettings));
   if (!run.glyphs.length || run.glyphs.some((g) => g.id === 0)) return null;
+  if (Object.keys(coords).length) {
+    run.glyphs = applyFeatureVariations(f, run.glyphs, coords);
+  }
+  const filled = (axes.FILL && coords.FILL >= 0.5) || false;
   const size = parseFloat(req.css.fontSize) || 16;
   const k = size / f.unitsPerEm;
   // vertical metrics that match the browser's text box
@@ -180,7 +238,13 @@ function glyphSvg(font, req, color) {
     + `<g fill="${fill}"${color.a < 1 ? ` fill-opacity="${r2(color.a)}"` : ''}>${paths.join('')}</g></svg>`;
   const single = run.glyphs.length === 1 ? run.glyphs[0].name : null;
   const ligature = /^[a-z][\w-]*$/i.test(req.text) && req.text.length > 1 ? req.text : null;
-  const name = ligature || (single && !/^(uni|u)[0-9a-f]{4,}$|^glyph\d+$|^\.notdef$/i.test(single) ? single : null) || 'icon';
+  let name = ligature || (single && !/^(uni|u)[0-9a-f]{4,}$|^glyph\d+$|^\.notdef$/i.test(single) ? single : null) || 'icon';
+  // Odoo 20 icons: same names as the components of the Odoo UI Figma library
+  // (icon/ms-star, icon/ms-star-fill, icon/oi-view-kanban).
+  const fam = famKey(splitCommas(req.css.fontFamily || '')[0]);
+  if (ligature && /^material symbols/.test(fam)) name = `icon/ms-${ligature}${filled ? '-fill' : ''}`;
+  else if (ligature && fam === 'odoo_ui_icons') name = `icon/oi-${ligature.replace(/^oi_/, '')}`;
+  else if (filled) name += '-fill';
   return { svg, w, h, name };
 }
 

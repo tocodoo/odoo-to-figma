@@ -1079,7 +1079,7 @@ function buildIR(s, opts) {
     const a = s.attrs(node);
 
     // Inline SVG
-    if (tag === 'svg' && !pseudo) {
+    if (tag === 'svg' && !pseudo && !a['data-o2f-fo']) {
       if (b.w < 0.5 || b.h < 0.5) return;
       const key = a['data-o2f-svg'];
       const markup = key && svgs[key];
@@ -1091,8 +1091,8 @@ function buildIR(s, opts) {
       } else ctx.frame.children.push(shotItem(b, 'SVG', li));
       return;
     }
-    if (s.type(s.n.parentIndex[node]) === 1 && /^[a-z]/.test(rawName) && tag !== 'svg' && s.name(s.n.parentIndex[node]) === s.name(s.n.parentIndex[node]).toLowerCase() && !pseudo && rawName !== rawName.toUpperCase()) {
-      // SVG/MathML children are handled by their root
+    if (s.type(s.n.parentIndex[node]) === 1 && /^[a-z]/.test(rawName) && tag !== 'svg' && s.name(s.n.parentIndex[node]) === s.name(s.n.parentIndex[node]).toLowerCase() && !pseudo && rawName !== rawName.toUpperCase() && !a['data-o2f-fo']) {
+      // SVG/MathML children are handled by their root (except the path to a foreignObject)
       return;
     }
 
