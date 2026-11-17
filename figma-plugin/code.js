@@ -221,6 +221,7 @@ function makeFrame(ir, ctx) {
   var isImage = ir.img && !(ir.children && ir.children.length);
   // Pictures are kept as they are: an image layer (rectangle) with the original file.
   var f = isImage ? figma.createRectangle() : figma.createFrame();
+  ctx.pending = f;
   f.name = ir.name || 'Frame';
   f.resize(Math.max(ir.w, 0.01), Math.max(ir.h, 0.01));
   setFills(f, ir.fills, ctx);
@@ -286,6 +287,7 @@ function textFills(st, ir) {
 
 function makeText(ir, ctx) {
   var t = figma.createText();
+  ctx.pending = t;
   var runs = ir.runs;
   var font0 = ctx.fonts[runs[0][2]];
   t.fontName = font0;
@@ -323,10 +325,12 @@ function makeText(ir, ctx) {
 function makeSvg(ir, ctx) {
   var node = null;
   try { node = figma.createNodeFromSvg(ir.svg); } catch (e) { node = null; }
+  ctx.pending = node;
   if (!node) {
     if (ir.fallback && ctx.hashes[ir.fallback]) {
       node = figma.createFrame();
       node.resize(Math.max(ir.w, 0.01), Math.max(ir.h, 0.01));
+      ctx.pending = node;
       node.fills = [{ type: 'IMAGE', imageHash: ctx.hashes[ir.fallback], scaleMode: 'FIT' }];
     } else {
       ctx.errors++;
@@ -439,6 +443,7 @@ async function buildChildren(parent, parentIR, ctx) {
     }
     var c = seq[i].ir;
     var node = null;
+    ctx.pending = null;
     try {
       if (c.type === 'FRAME') node = makeFrame(c, ctx);
       else if (c.type === 'TEXT') node = makeText(c, ctx);
@@ -446,7 +451,12 @@ async function buildChildren(parent, parentIR, ctx) {
     } catch (e) {
       ctx.errors++;
       if (ctx.errors < 20) console.warn('Odoo To Figma – node error', c.type, c.name, e);
+      // Figma puts every new node on the page right away: drop the half-built
+      // layer instead of leaving it stranded at (0, 0) next to the import.
+      if (ctx.pending) { try { ctx.pending.remove(); } catch (e2) { /* already gone */ } }
+      node = null;
     }
+    ctx.pending = null;
     ctx.done++;
     if (ctx.done - ctx.lastReport >= 150) {
       ctx.lastReport = ctx.done;

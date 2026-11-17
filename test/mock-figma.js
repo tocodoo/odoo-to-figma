@@ -149,7 +149,7 @@ class TextNode extends BaseNode {
   get fontName() { return this._font; }
   set fontName(f) { assert(mock.loaded.has(f.family + '|' + f.style), `font not loaded: ${f.family} ${f.style}`); this._font = f; }
   get characters() { return this._chars; }
-  set characters(v) { assert(typeof v === 'string', 'characters'); assert(mock.loaded.has(this._font.family + '|' + this._font.style), 'font of node not loaded before characters'); this._chars = v; this._layout(); }
+  set characters(v) { assert(typeof v === 'string', 'characters'); if (mock.failEvery && ++mock.textSets % mock.failEvery === 0) throw new Error('[figma-mock] injected failure'); assert(mock.loaded.has(this._font.family + '|' + this._font.style), 'font of node not loaded before characters'); this._chars = v; this._layout(); }
   set lineHeight(v) { onlyKeys(v, ['value', 'unit'], 'lineHeight'); finite(v.value, 'lineHeight'); this._lh = v.value; this._layout(); }
   _range(s, e) { assert(Number.isInteger(s) && Number.isInteger(e) && s >= 0 && e <= this._chars.length && s < e, `bad range ${s}-${e} (len ${this._chars.length})`); }
   setRangeFontName(s, e, f) { this._range(s, e); assert(mock.loaded.has(f.family + '|' + f.style), `range font not loaded: ${f.family} ${f.style}`); }
@@ -183,6 +183,7 @@ function makeFigma(fonts) {
   const page = new FrameNode();
   page.type = 'PAGE';
   page.selection = [];
+  const onPage = (n) => { page.appendChild(n); return n; };
   const ui = { onmessage: null, postMessage: (m) => mock.messages.push(m), resize() {} };
   const storage = {};
   return {
@@ -195,9 +196,10 @@ function makeFigma(fonts) {
       assert(mock.available.some(([a, b]) => a === f.family && b === f.style), `font unavailable ${f.family} ${f.style}`);
       mock.loaded.add(f.family + '|' + f.style);
     },
-    createFrame: () => { mock.counts.FRAME++; return new FrameNode(); },
-    createRectangle: () => { mock.counts.RECT++; return new RectangleNode(); },
-    createText: () => { mock.counts.TEXT++; return new TextNode(); },
+    // Like Figma, every new node starts on the current page.
+    createFrame: () => { mock.counts.FRAME++; return onPage(new FrameNode()); },
+    createRectangle: () => { mock.counts.RECT++; return onPage(new RectangleNode()); },
+    createText: () => { mock.counts.TEXT++; return onPage(new TextNode()); },
     createImage: (bytes) => {
       assert(bytes instanceof Uint8Array, 'createImage expects Uint8Array');
       const png = bytes[0] === 0x89 && bytes[1] === 0x50, jpg = bytes[0] === 0xff && bytes[1] === 0xd8, gif = bytes[0] === 0x47 && bytes[1] === 0x49;
@@ -214,7 +216,7 @@ function makeFigma(fonts) {
       const w = /<svg[^>]*\swidth="([\d.]+)"/.exec(svg), h = /<svg[^>]*\sheight="([\d.]+)"/.exec(svg);
       f._w = w ? parseFloat(w[1]) : 100; f._h = h ? parseFloat(h[1]) : 100;
       for (let k = 0; k < (svg.match(/<path\b/g) || []).length; k++) { const v = new VectorNode(); f.appendChild(v); }
-      return f;
+      return onPage(f);
     },
     currentPage: page,
     viewport: { center: { x: 0, y: 0 }, scrollAndZoomIntoView() {} },
