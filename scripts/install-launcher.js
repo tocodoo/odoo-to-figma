@@ -98,7 +98,9 @@ async function install() {
     console.error(`Could not register the launcher (launchctl). File: ${PLIST}`);
     process.exit(1);
   }
-  for (let i = 0; i < 20; i++) {
+  // launchd may wait several seconds before starting a service it just stopped.
+  for (let i = 0; i < 100; i++) {
+    if (i === 10) console.log('… waiting for the launcher to start');
     if (await ping()) {
       console.log('✓ Odoo To Figma launcher installed. The plugin\'s "Start server" button is ready.');
       console.log(`  Logs: ${path.join(LOG_DIR, 'launcher.log')}`);
