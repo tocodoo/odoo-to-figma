@@ -8,7 +8,7 @@
 //   POST /start  → starts the render server (same as `npm start`)
 //   POST /stop   → stops it (and Chrome)
 //   GET  /update → { ok, behind }: commits the git clone is behind GitHub
-//   POST /update → git pull + npm install, refreshes this copy, then restarts
+//   POST /update → git pull, rebuilds this copy from GitHub (own repository source.git), then restarts
 
 const fs = require('fs');
 const path = require('path');
@@ -28,9 +28,12 @@ let lastError = null;
 const REPO = process.env.REPO_DIR;
 const APP = path.resolve(__dirname, '..');
 
-function run(cmd, args, timeout) {
+const NPM = path.join(path.dirname(process.execPath), 'npm');
+
+function run(cmd, args, timeout, cwd = REPO) {
   return new Promise((resolve, reject) => {
-    execFile(cmd, args, { cwd: REPO, timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (e, stdout, stderr) => {
+    // GIT_NO_REPLACE_OBJECTS: refs/replace/ (writable in a sandbox) must not swap any object.
+    execFile(cmd, args, { cwd, timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1' } }, (e, stdout, stderr) => {
       if (e) reject(new Error(String(stderr || e.message).trim()));
       else resolve(String(stdout).trim());
     });
@@ -44,15 +47,32 @@ async function behindCount() {
 }
 
 async function update() {
+  // The clone: Figma loads the plugin's files from it.
   await run('git', ['pull', '--ff-only', '--quiet'], 60000);
-  await run(path.join(path.dirname(process.execPath), 'npm'), ['install', '--no-audit', '--no-fund', '--loglevel=error'], 300000);
-  if (path.resolve(REPO) === APP) return; // running straight from the clone
-  // Swap in a fresh copy of the server; launchd restarts us on it (KeepAlive).
+  if (path.resolve(REPO) === APP) { // running straight from the clone
+    await run(NPM, ['install', '--no-audit', '--no-fund', '--loglevel=error'], 300000);
+    return;
+  }
+  // This copy runs outside any sandbox, while Claude may edit the clone from
+  // one, its .git included (git does not re-check an object it reads). So the
+  // code comes from GitHub straight into our own repository, next to this copy
+  // (where a sandbox cannot write), and the packages install without scripts.
+  const url = await run('git', ['remote', 'get-url', 'origin'], 5000); // .git/config: not writable in a sandbox
+  const branch = (await run('git', ['rev-parse', '--abbrev-ref', '@{u}'], 5000)).replace(/^[^/]+\//, '');
+  const home = path.dirname(APP);
+  const source = path.join(home, 'source.git');
+  if (!fs.existsSync(path.join(source, 'HEAD'))) await run('git', ['init', '--bare', '--quiet', source], 10000, home);
+  await run('git', ['--git-dir', source, 'fetch', '--quiet', '--force', url, `+refs/heads/${branch}:refs/heads/${branch}`], 60000, home);
+  const sha = await run('git', ['--git-dir', source, 'rev-parse', `refs/heads/${branch}`], 5000, home);
   const next = APP + '.new';
   fs.rmSync(next, { recursive: true, force: true });
-  for (const item of ['server', 'node_modules', 'package.json']) {
-    fs.cpSync(path.join(REPO, item), path.join(next, item), { recursive: true });
-  }
+  fs.mkdirSync(next, { recursive: true });
+  const tar = next + '.tar';
+  await run('git', ['--git-dir', source, 'archive', '--format=tar', '-o', tar, sha, 'server', 'package.json', 'package-lock.json'], 30000, home);
+  await run('tar', ['-xf', tar, '-C', next], 30000);
+  fs.rmSync(tar, { force: true });
+  await run(NPM, ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], 300000, next);
+  // Swap in the fresh copy; launchd restarts us on it (KeepAlive).
   fs.rmSync(APP, { recursive: true, force: true });
   fs.renameSync(next, APP);
 }

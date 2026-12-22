@@ -53,15 +53,21 @@ async function alive() {
 
 async function ensureServer() {
   if (await alive()) return;
-  try { await fetch(LAUNCHER + '/start', { method: 'POST', signal: AbortSignal.timeout(30000) }); } catch (e) { /* no launcher */ }
-  for (let i = 0; i < 40; i++) { if (await alive()) return; await sleep(500); }
-  if (inProcess) return;
+  if (inProcess) { await inProcess.close().catch(() => {}); inProcess = null; } // started here earlier, gone since
+  let launcher = false;
+  try { launcher = (await fetch(LAUNCHER + '/start', { method: 'POST', signal: AbortSignal.timeout(30000) })).ok; } catch (e) { /* no launcher, or a sandbox */ }
+  if (launcher) for (let i = 0; i < 40; i++) { if (await alive()) return; await sleep(500); }
+  const notRunning = `The Odoo To Figma server does not answer on ${SOCKET}. Open the Odoo To Figma plugin in Figma (it starts the server), then try again.`;
+  // Last resort: run it here (in a sandbox this fails: no socket, no Chrome).
   try {
-    inProcess = await require('./index').start(); // last resort: run it here
+    inProcess = await require('./index').start();
   } catch (e) {
-    throw new Error(`The Odoo To Figma server does not answer on ${SOCKET} and could not be started here (${e.message}). Open the Odoo To Figma plugin in Figma (it starts the server), then try again.`);
+    throw new Error(`${notRunning} (${e.message})`);
   }
-  if (!(await alive())) throw new Error(`The Odoo To Figma server does not answer on ${SOCKET}. Open the Odoo To Figma plugin in Figma (it starts the server), then try again.`);
+  if (await alive()) return;
+  await inProcess.close().catch(() => {});
+  inProcess = null;
+  throw new Error(notRunning);
 }
 
 async function call(path, body) {
