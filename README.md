@@ -81,6 +81,10 @@ The install connects Claude to the plugin. Restart Claude Code, keep the plugin 
 
 For a page behind a login, Claude opens a Chrome window where you log in yourself.
 
+To keep Claude on some sites only, list them in `~/Library/Application Support/Odoo To Figma/claude-sites.txt`, one per line (`*.odoo.com`, `localhost:8069`…). Claude's Chrome then loads nothing else: no other page, link, script or image. Without this file, every site is allowed.
+
+Claude reaches the server through a file, `~/Library/Application Support/Odoo To Figma/claude.sock`, not through a port. To run Claude in a sandbox, allow this file only, not ports 3999 and 3998.
+
 ## Something wrong?
 
 | Problem | What to do |
@@ -161,9 +165,10 @@ For Claude Desktop, the install prints the line to add to `claude_desktop_config
 install.sh           One-command install and update
 figma-plugin/        The Figma plugin (manifest, main code, UI)
 server/
-  index.js           HTTP render server (port 3999)
+  index.js           Render server: port 3999 for the plugin, claude.sock for Claude
   launcher.js        Starts/stops the server and applies updates (port 3998)
   mcp.js             MCP server (stdio) used by Claude
+  security.js        Who may reach the servers, sites Claude may open
   session.js         Chrome session driven by Claude
   jobs.js            Export queue to the plugin (Server-Sent Events)
   capture.js         Page loading, scrolling, images, screenshots
@@ -183,6 +188,7 @@ npm run capture -- https://www.odoo.com desktop out.json   # command-line captur
 npm run test:plugin -- out.json [--auto-layout]            # run the plugin in a strict fake Figma
 node test/check-autolayout.js out.json                     # check that auto layout moves no layer
 npm run test:mcp                                           # full Claude scenario with a fake plugin
+npm run test:security                                      # web pages refused, Claude kept to its sites
 node scripts/preview.js out.json out --original            # control render + original screenshot
 python3 scripts/compare.py out 0 900                       # side-by-side comparison
 ```
@@ -192,6 +198,8 @@ python3 scripts/compare.py out 0 900                       # side-by-side compar
 | `PORT` | `3999` | Server port |
 | `LAUNCHER_PORT` | `3998` | Launcher port |
 | `HOST` | `127.0.0.1` | Listening interface |
+| `O2F_SOCKET` | `~/Library/Application Support/Odoo To Figma/claude.sock` | Socket between Claude and the server |
+| `O2F_SITES` | `…/Odoo To Figma/claude-sites.txt` | Sites Claude may open |
 | `CHROME_PATH` | auto | Chrome path if not detected |
 | `ODOO_TO_FIGMA_DIR` | `~/odootofigma` | Where `install.sh` clones the repository |
 | `ODOO_TO_FIGMA_REPO` | this repository | Repository `install.sh` clones |

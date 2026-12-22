@@ -43,12 +43,9 @@ function pending() {
   return [...jobs.values()].filter((j) => j.status === 'queued' || j.status === 'sent');
 }
 
-/** GET /figma/events */
+/** GET /figma/events (CORS headers are already set by the caller) */
 function subscribe(req, res) {
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive',
-    'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Private-Network': 'true',
-  });
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   res.write(': connected\n\n');
   clients.add(res);
   for (const j of pending()) send(res, 'job', { id: j.id, name: j.name });

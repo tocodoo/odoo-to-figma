@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { execFile } = require('child_process');
+const security = require('./security');
 const renderServer = require('./index');
 
 const PORT = parseInt(process.env.LAUNCHER_PORT || '3998', 10);
@@ -87,10 +88,10 @@ function json(res, code, obj) {
 }
 
 const server = http.createServer(async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Access-Control-Allow-Private-Network', 'true');
+  // Only the Figma plugin (and local programs): no web page, no other host name.
+  const refusal = security.tcpRefusal(req, HOST);
+  if (refusal) return json(res, 403, { error: refusal });
+  security.pluginCors(req, res);
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   const path = req.url.split('?')[0];
 

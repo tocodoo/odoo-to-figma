@@ -11,7 +11,8 @@
     "capture": "node scripts/capture-cli.js",
     "test:plugin": "node test/run-plugin.js",
     "mcp": "node server/mcp.js",
-    "test:mcp": "node test/mcp-e2e.js"
+    "test:mcp": "node test/mcp-e2e.js",
+    "test:security": "node test/security.js"
   },
   "license": "UNLICENSED",
   "dependencies": {

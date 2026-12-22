@@ -12,7 +12,8 @@ console.log = (...a) => console.error(...a);
 const readline = require('readline');
 const pkg = require('../package.json');
 
-const SERVER = process.env.O2F_SERVER || 'http://127.0.0.1:3999';
+// The render server answers Claude on a Unix socket only (see security.js).
+const SOCKET = require('./security').SOCKET;
 const LAUNCHER = process.env.O2F_LAUNCHER || 'http://127.0.0.1:3998';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -22,27 +23,52 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let inProcess = null;
 
+/** HTTP request to the render server through its socket → { status, body }. */
+function request(method, path, body, timeoutMs) {
+  const http = require('http');
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const req = http.request({
+      socketPath: SOCKET, path, method,
+      headers: { Host: 'localhost', ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}) },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        let json = {};
+        try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (e) { /* not JSON */ }
+        resolve({ status: res.statusCode, body: json });
+      });
+      res.on('error', reject);
+    });
+    if (timeoutMs) req.setTimeout(timeoutMs, () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    req.end(data || undefined);
+  });
+}
+
 async function alive() {
-  try { return (await fetch(SERVER + '/health', { signal: AbortSignal.timeout(1500) })).ok; } catch (e) { return false; }
+  try { return (await request('GET', '/health', undefined, 1500)).status === 200; } catch (e) { return false; }
 }
 
 async function ensureServer() {
   if (await alive()) return;
   try { await fetch(LAUNCHER + '/start', { method: 'POST', signal: AbortSignal.timeout(30000) }); } catch (e) { /* no launcher */ }
   for (let i = 0; i < 40; i++) { if (await alive()) return; await sleep(500); }
-  if (!inProcess) inProcess = await require('./index').start(); // last resort: run it here
+  if (inProcess) return;
+  try {
+    inProcess = await require('./index').start(); // last resort: run it here
+  } catch (e) {
+    throw new Error(`The Odoo To Figma server does not answer on ${SOCKET} and could not be started here (${e.message}). Open the Odoo To Figma plugin in Figma (it starts the server), then try again.`);
+  }
+  if (!(await alive())) throw new Error(`The Odoo To Figma server does not answer on ${SOCKET}. Open the Odoo To Figma plugin in Figma (it starts the server), then try again.`);
 }
 
 async function call(path, body) {
   await ensureServer();
-  const r = await fetch(SERVER + path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `Erreur ${r.status}`);
-  return j;
+  const r = await request(body === undefined ? 'GET' : 'POST', path, body);
+  if (r.status < 200 || r.status >= 300) throw new Error(r.body.error || `Erreur ${r.status}`);
+  return r.body;
 }
 
 // ---------------------------------------------------------------------------

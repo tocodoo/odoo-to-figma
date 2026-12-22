@@ -12,6 +12,7 @@ const {
   resolveViewport, normalizeUrl,
 } = require('./capture');
 const scripts = require('./page-scripts');
+const security = require('./security');
 
 const PROFILE = process.env.O2F_PROFILE || path.join(os.homedir(), 'Library', 'Application Support', 'Odoo To Figma', 'profile');
 
@@ -36,7 +37,9 @@ function killProfileChrome() {
 
 async function ensure({ visible, viewport } = {}) {
   const wantVisible = visible == null ? (state ? state.visible : false) : !!visible;
-  if (state && (!state.browser.connected || state.visible !== wantVisible)) await close();
+  // Only Claude drives this Chrome: it keeps to Claude's sites (claude-sites.txt).
+  const siteArgs = security.chromeSiteArgs();
+  if (state && (!state.browser.connected || state.visible !== wantVisible || state.siteArgs !== siteArgs.join(' '))) await close();
   if (!state) {
     const executablePath = findChrome();
     if (!executablePath) throw new Error('Google Chrome not found.');
@@ -46,7 +49,7 @@ async function ensure({ visible, viewport } = {}) {
       headless: !wantVisible,
       userDataDir: PROFILE,
       defaultViewport: null,
-      args: ['--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--disable-features=Translate', '--window-size=1480,1000'],
+      args: ['--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--disable-features=Translate', '--window-size=1480,1000', ...siteArgs],
     });
     let browser;
     try {
@@ -59,7 +62,7 @@ async function ensure({ visible, viewport } = {}) {
     }
     const pages = await browser.pages();
     const page = pages[0] || (await browser.newPage());
-    state = { browser, page, visible: wantVisible, vp: null, userAgent: null, responses: trackResponses(page), lastNav: trackNavigation(page) };
+    state = { browser, page, visible: wantVisible, siteArgs: siteArgs.join(' '), vp: null, userAgent: null, responses: trackResponses(page), lastNav: trackNavigation(page) };
     browser.on('disconnected', () => { if (state && state.browser === browser) state = null; });
   }
   if (viewport || !state.vp) {
@@ -120,8 +123,10 @@ async function handle(st, ref) {
 
 const actions = {
   open: (a) => serial(async () => {
+    const url = normalizeUrl(a.url);
+    security.checkSite(url);
     const st = await ensure({ visible: a.visible, viewport: a.viewport });
-    await openUrl(st.page, normalizeUrl(a.url), st.lastNav);
+    await openUrl(st.page, url, st.lastNav);
     await st.page.evaluate(scripts.preparePage).catch(() => {});
     if (a.visible) await st.page.bringToFront().catch(() => {});
     return describe(st, a);
@@ -188,6 +193,7 @@ const actions = {
   }),
   /** Capture the current state. scope: page | viewport | element (ref). */
   capture: (a, progress) => serial(async () => {
+    if (a.url) security.checkSite(normalizeUrl(a.url));
     const st = a.url ? await ensure({ viewport: a.viewport }) : current();
     if (a.viewport && !a.url) await ensure({ viewport: a.viewport });
     if (a.url) {
@@ -197,7 +203,7 @@ const actions = {
     const scope = target ? 'element' : a.scope || 'page';
     return capturePage(st.page, {
       vp: st.vp, userAgent: st.userAgent, responses: st.responses, lastNav: st.lastNav,
-      scope, target,
+      scope, target, claude: true,
       scroll: scope === 'page', name: a.name,
     }, progress);
   }),

@@ -5,21 +5,28 @@
 //   POST /session/*                        → browser session driven by Claude (MCP)
 //   POST /session/export, /figma/import-*  → captures queued for the Figma plugin
 //   GET  /figma/events                     → Server-Sent Events listened to by the plugin
+//
+// The TCP port serves the plugin only (/health, /capture, /databases, /figma/*
+// below). Claude's routes (/session/*, /figma/import-*) are served on the Unix
+// socket only: see security.js.
 
 const http = require('http');
 const { capture, captureHtml, listDatabases, getBrowser, closeBrowser, findChrome } = require('./capture');
 const session = require('./session');
 const jobs = require('./jobs');
+const security = require('./security');
 const pkg = require('../package.json');
 
 const PORT = parseInt(process.env.PORT || '3999', 10);
 const HOST = process.env.HOST || '127.0.0.1';
 
-function cors(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Access-Control-Allow-Private-Network', 'true');
+// Routes the Figma plugin uses, served on the TCP port.
+function pluginRoute(method, path) {
+  if (method === 'OPTIONS') return true;
+  if (method === 'GET') return path === '/' || path === '/health' || path === '/databases' || path === '/figma/events'
+    || path === '/figma/status' || /^\/figma\/jobs\/[\w-]+$/.test(path);
+  if (method === 'POST') return path === '/capture' || /^\/figma\/jobs\/[\w-]+\/result$/.test(path);
+  return false;
 }
 
 function readBody(req) {
@@ -31,10 +38,20 @@ function readBody(req) {
   });
 }
 
-async function handle(req, res) {
-  cors(res);
-  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+/** `via`: 'tcp' (the plugin) or 'socket' (Claude). */
+async function handle(req, res, via, listenHost = HOST) {
   const path = req.url.split('?')[0];
+  // Claude's routes: whatever reaches them gets Claude's site limits (security.js).
+  const claude = via === 'socket';
+  if (!claude) {
+    const refusal = security.tcpRefusal(req, listenHost) || (pluginRoute(req.method, path) ? null : 'Not found');
+    if (refusal) {
+      res.writeHead(refusal === 'Not found' ? 404 : 403, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: refusal }));
+    }
+    security.pluginCors(req, res);
+  }
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
 
   if (req.method === 'GET' && (path === '/health' || path === '/')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -83,10 +100,10 @@ async function handle(req, res) {
       const body = await readBody(req);
       const captures = [];
       if (path === '/session/export') captures.push(await session.actions.capture(body));
-      else if (path === '/figma/import-html') captures.push(await captureHtml(body));
+      else if (path === '/figma/import-html') captures.push(await captureHtml(body, undefined, { claude }));
       else {
         const vps = Array.isArray(body.viewports) && body.viewports.length ? body.viewports : [body.viewport || 'desktop'];
-        for (const vp of vps) captures.push(await capture({ ...body, viewport: vp }));
+        for (const vp of vps) captures.push(await capture({ ...body, viewport: vp }, undefined, { claude }));
       }
       console.log(`→ Claude : ${captures.length} export(s) vers Figma (${captures.map((c) => c.meta.name || c.meta.title).join(', ')})`);
       const queued = captures.map((c) => jobs.add(c, { name: body.name ? (captures.length > 1 ? `${body.name} — ${c.meta.viewport.label}` : body.name) : null, autoLayout: body.autoLayout }));
@@ -117,36 +134,56 @@ async function handle(req, res) {
   res.end(JSON.stringify({ error: 'Not found' }));
 }
 
-/** Start the render server. Resolves once it listens; `close()` stops it and Chrome. */
+/**
+ * Start the render server: the TCP port for the plugin, the Unix socket for
+ * Claude. Resolves once both listen; `close()` stops them and Chrome.
+ */
 function start({ port = PORT, host = HOST } = {}) {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer(handle);
+  const make = (via) => {
+    const server = http.createServer((req, res) => handle(req, res, via, host));
     server.requestTimeout = 0; // exports wait for the Figma plugin
     server.headersTimeout = 60000;
-    server.once('error', reject);
-    server.listen(port, host, () => {
-      console.log(`Odoo To Figma – server ready on http://localhost:${port}`);
-      if (!findChrome()) console.warn('⚠ Google Chrome not found: set CHROME_PATH.');
-      getBrowser().catch((e) => console.error('Chrome :', e.message));
-      resolve({
-        close: () => new Promise((done) => {
-          server.close(() => done());
-          server.closeAllConnections && server.closeAllConnections();
-        }).then(() => Promise.all([closeBrowser(), session.close()])),
-      });
-    });
+    return server;
+  };
+  const tcp = make('tcp');
+  return new Promise((resolve, reject) => {
+    tcp.once('error', reject);
+    tcp.listen(port, host, () => resolve());
+  }).then(async () => {
+    let sock = null;
+    try {
+      sock = await security.listenSocket(make('socket'));
+      if (!sock) console.warn(`⚠ Another server already answers Claude on ${security.SOCKET}.`);
+    } catch (e) {
+      console.error(`⚠ Claude socket ${security.SOCKET}: ${e.message}`);
+    }
+    console.log(`Odoo To Figma – server ready on http://localhost:${port}${sock ? ` (Claude: ${security.SOCKET})` : ''}`);
+    if (!findChrome()) console.warn('⚠ Google Chrome not found: set CHROME_PATH.');
+    getBrowser().catch((e) => console.error('Chrome :', e.message));
+    return {
+      close: () => Promise.all([
+        new Promise((done) => {
+          tcp.close(() => done());
+          tcp.closeAllConnections && tcp.closeAllConnections();
+        }),
+        sock ? security.closeSocket(sock) : null,
+      ]).then(() => Promise.all([closeBrowser(), session.close()])),
+    };
   });
 }
 
 module.exports = { start, PORT };
 
 if (require.main === module) {
-  start().catch((e) => {
+  let started = null;
+  start().then((s) => { started = s; }, (e) => {
     console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is already in use: the server is probably already running.` : e);
     process.exit(1);
   });
-  process.on('SIGINT', async () => {
-    await Promise.all([closeBrowser(), session.close()]);
-    process.exit(0);
-  });
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, async () => {
+      await (started ? started.close() : Promise.all([closeBrowser(), session.close()])).catch(() => {});
+      process.exit(0);
+    });
+  }
 }

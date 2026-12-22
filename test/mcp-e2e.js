@@ -13,12 +13,13 @@ const SERVER = `http://127.0.0.1:${PORT}`;
 const URL = process.argv[2] || 'https://getbootstrap.com/docs/5.3/components/modal/';
 const BUTTON = new RegExp(process.argv[3] || 'Launch demo modal', 'i');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'o2f-'));
+const SOCKET = path.join(tmp, 'claude.sock'); // Claude's side of the render server
 
 function log(...a) { console.log('·', ...a); }
 
 // ----- render server on a test port ------------------------------------------
 const server = spawn(process.execPath, [path.join(__dirname, '../server/index.js')], {
-  env: { ...process.env, PORT: String(PORT), O2F_PROFILE: path.join(tmp, 'profile') }, stdio: ['ignore', 'pipe', 'pipe'],
+  env: { ...process.env, PORT: String(PORT), O2F_SOCKET: SOCKET, O2F_SITES: path.join(tmp, 'no-sites.txt'), O2F_PROFILE: path.join(tmp, 'profile') }, stdio: ['ignore', 'pipe', 'pipe'],
 });
 server.stderr.on('data', (d) => process.stderr.write('  [server] ' + d));
 
@@ -56,7 +57,7 @@ async function fakePlugin() {
 
 // ----- MCP client over stdio ---------------------------------------------------
 const mcp = spawn(process.execPath, [path.join(__dirname, '../server/mcp.js')], {
-  env: { ...process.env, O2F_SERVER: SERVER, O2F_LAUNCHER: 'http://127.0.0.1:1' }, stdio: ['pipe', 'pipe', 'pipe'],
+  env: { ...process.env, O2F_SOCKET: SOCKET, O2F_LAUNCHER: 'http://127.0.0.1:1' }, stdio: ['pipe', 'pipe', 'pipe'],
 });
 mcp.stderr.on('data', (d) => process.stderr.write('  [mcp] ' + d));
 let nextId = 1, pendingCalls = new Map(), outBuf = '';
@@ -83,7 +84,7 @@ const tool = async (name, args) => {
 };
 
 (async () => {
-  for (let i = 0; i < 40; i++) { try { if ((await fetch(SERVER + '/health')).ok) break; } catch (e) { /* not yet */ } await new Promise((r) => setTimeout(r, 250)); }
+  for (let i = 0; i < 40; i++) { if (fs.existsSync(SOCKET)) break; await new Promise((r) => setTimeout(r, 250)); }
   fakePlugin().catch(() => {});
   const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   log('initialize →', init.result.serverInfo.name, init.result.protocolVersion);
